@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="es">
-<head><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Selva Inc. Simulador de empresas animales</title>
-<meta name="claude:search" content="Juego de empresas por rondas tipo tablero. Hasta 12 empresas animales (gorila, elefante, chimpancé, capuchino, orangután, loro) producen, se compran y venden entre sí, instalan tecnologías, pagan impuestos e invierten en la bolsa usando bananas como dinero. Se juega contra bots y se compara el ranking general y por tipo de animal. Parecido a un Monopoly empresarial.">
+<meta name="claude:search" content="Juego de empresas por rondas tipo tablero. Hasta 12 empresas animales (ardilla, escarabajo, pulpo, gorila, elefante, chimpancé, capuchino, orangután, loro) producen, se compran y venden entre sí, instalan tecnologías, pagan impuestos e invierten en la bolsa usando bananas como dinero. Se juega contra bots y se compara el ranking general y por tipo de animal. Parecido a un Monopoly empresarial.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -147,6 +147,12 @@ const ENGINE = (function () {
     innovador:  { emoji: '🔬', name: 'Innovador',        pm: 1.02, qm: 1.00, tp: 0.80, cp: 0.7,  text: 'Invierte en tecnología y campañas siempre que puede.' },
     pasivo:     { emoji: '😴', name: 'Pasivo',           pm: 1.05, qm: 0.70, tp: 0.05, cp: 0.0,  text: 'Produce poco y casi no se mueve.' }
   };
+  const IP = { volumen: 0.35, premium: 0.5, acaparador: 0.25, cauto: 0.6, innovador: 0.3, pasivo: 0.1 };
+  const INFO = {
+    share:    { emoji: '📊', name: 'Panel de participación', cost: 30,  text: 'Qué parte del mercado de tu sector se llevó cada empresa la ronda anterior.' },
+    prices:   { emoji: '🏷️', name: 'Precios de la competencia', cost: 60,  text: 'Precio, ventas y mejoras de cada empresa de tu sector la ronda anterior.' },
+    forecast: { emoji: '🔮', name: 'Pronóstico de demanda', cost: 120, text: 'Demanda esperada de esta ronda para tu sector, sin contar eventualidades.' }
+  };
   const PROFILE_ORDER = ['volumen', 'premium', 'acaparador', 'cauto', 'innovador', 'pasivo'];
   const MIXES = {
     equilibrada: { name: 'Equilibrada', w: { volumen: 1, premium: 1, acaparador: 1, cauto: 1, innovador: 1, pasivo: 1 } },
@@ -224,7 +230,9 @@ const ENGINE = (function () {
 
   function resolveRound(S, D1, D2) {
     const s = clone(S), ev = s.schedule[s.round], F = s.firms, by = {}; F.forEach(f => by[f.id] = f);
-    const rep = {}; F.forEach(f => rep[f.id] = { settledIn: 0, settledOut: 0, prodCost: 0, units: 0, rev: 0, b2bSales: 0, b2bBuys: 0, handling: 0, fixed: 0, fine: 0, tax: 0, interest: 0, dividends: 0, techSpend: 0, sold: 0, bought: {}, techBought: null, shareNet: 0 });
+    const rep = {}; F.forEach(f => rep[f.id] = { settledIn: 0, settledOut: 0, prodCost: 0, units: 0, rev: 0, b2bSales: 0, b2bBuys: 0, handling: 0, fixed: 0, fine: 0, tax: 0, interest: 0, dividends: 0, techSpend: 0, sold: 0, bought: {}, techBought: null, shareNet: 0, made: 0, infoSpend: 0 });
+    F.forEach(f => { rep[f.id].infoSpend = f.infoSpend || 0; f.infoSpend = 0; });
+    const flow = {};
     const eq0 = {}; F.forEach(f => eq0[f.id] = opEq(f));
     const shareVal0 = {}; F.forEach(f => shareVal0[f.id] = sharesValue(s, f));
     // 1 facturas de la ronda anterior
@@ -240,18 +248,18 @@ const ENGINE = (function () {
           const heldHere = (f.shares[tid] || 0) * t.stock;
           a = Math.min(a, Math.max(0, f.cash), BOLSA.each * eqNow - heldHere, BOLSA.total * eqNow - sharesValue(s, f));
           if (a <= 0) return;
-          f.shares[tid] = (f.shares[tid] || 0) + a / t.stock; f.cost[tid] = (f.cost[tid] || 0) + a; f.cash -= a; rep[f.id].shareNet += a;
+          f.shares[tid] = (f.shares[tid] || 0) + a / t.stock; f.cost[tid] = (f.cost[tid] || 0) + a; f.cash -= a; rep[f.id].shareNet += a; flow[tid] = (flow[tid] || 0) + a;
         } else if (a < 0) {
           const have = f.shares[tid] || 0; if (have <= 0) return;
           const units = Math.min(have, -a / t.stock); f.cost[tid] = (f.cost[tid] || 0) * (1 - units / have); f.shares[tid] = have - units;
-          f.cash += units * t.stock; rep[f.id].shareNet -= units * t.stock;
+          f.cash += units * t.stock; rep[f.id].shareNet -= units * t.stock; flow[tid] = (flow[tid] || 0) - units * t.stock;
         }
       });
     });
     // 4 producción sin insumos
-    const produce = (f, q) => { const R = ROLES[f.role], uc = unitCost(f); q = Math.max(0, Math.floor(q)); q = Math.min(q, capOf(f, ev), Math.floor((f.cash + CREDIT) / uc)); f.cash -= q * uc; rep[f.id].prodCost += q * uc; rep[f.id].units = q; return q; };
+    const produce = (f, q) => { const R = ROLES[f.role], uc = unitCost(f); q = Math.max(0, Math.floor(q)); q = Math.min(q, capOf(f, ev), Math.floor((f.cash + CREDIT) / uc)); f.cash -= q * uc; rep[f.id].prodCost += q * uc; rep[f.id].units = q; rep[f.id].made = q; return q; };
     F.forEach(f => { const R = ROLES[f.role]; if (R.makes && !R.needs.length) { const q = produce(f, (D1[f.id] || {}).produce || 0); if (R.makes !== 'campana') f.inv[R.makes] += q; else f.campStock = q; } });
-    function transform(role) { F.forEach(f => { if (f.role !== role) return; const R = ROLES[f.role]; const want = Math.max(0, Math.floor((D1[f.id] || {}).produce || 0)); const q0 = Math.min(want, capOf(f, ev), ...R.needs.map(g => Math.floor(f.inv[g]))); const uc = unitCost(f); const q = Math.max(0, Math.min(q0, Math.floor((f.cash + CREDIT) / uc))); R.needs.forEach(g => { f.inv[g] -= q; }); f.inv[R.makes] += q; f.cash -= q * uc; rep[f.id].prodCost += q * uc; rep[f.id].units = q; }); }
+    function transform(role) { F.forEach(f => { if (f.role !== role) return; const R = ROLES[f.role]; const want = Math.max(0, Math.floor((D1[f.id] || {}).produce || 0)); const q0 = Math.min(want, capOf(f, ev), ...R.needs.map(g => Math.floor(f.inv[g]))); const uc = unitCost(f); const q = Math.max(0, Math.min(q0, Math.floor((f.cash + CREDIT) / uc))); R.needs.forEach(g => { f.inv[g] -= q; }); f.inv[R.makes] += q; f.cash -= q * uc; rep[f.id].prodCost += q * uc; rep[f.id].units = q; rep[f.id].made = q; }); }
     // compra y venta B2B de un bien
     const brand = {}; F.forEach(f => brand[f.id] = 0);
     function b2b(good) {
@@ -305,20 +313,55 @@ const ENGINE = (function () {
     // 9 resultados
     F.forEach(f => {
       const r = rep[f.id];
-      const profitPre = opEq(f) - eq0[f.id] + r.shareNet + r.techSpend - r.dividends;
+      const profitPre = opEq(f) - eq0[f.id] + r.shareNet + r.techSpend - r.dividends - r.infoSpend;
       if (ev === 'impuestos' && profitPre > 0) { r.tax = profitPre * TAX; f.cash -= r.tax; }
       r.profit = profitPre - r.tax;
-      f.stock = Math.max(20, Math.round(f.stock * (1 + clamp(r.profit / Math.max(eq0[f.id], 600), -0.15, 0.25)) * 100) / 100);
     });
     // participación dentro del sector
     const tot = {}, psum = {}, cnt = {};
     F.forEach(f => { const R = ROLES[f.role], sd = R.pool ? rep[f.id].units : rep[f.id].sold; rep[f.id].soldTotal = sd; tot[f.role] = (tot[f.role] || 0) + sd; psum[f.role] = (psum[f.role] || 0) + dispPrice(D1, f.id, f.role); cnt[f.role] = (cnt[f.role] || 0) + 1; });
     F.forEach(f => { const r = rep[f.id]; r.sectorSold = tot[f.role]; r.share = tot[f.role] > 0 ? r.soldTotal / tot[f.role] : 0; r.avgPrice = psum[f.role] / cnt[f.role]; r.price = dispPrice(D1, f.id, f.role); r.nSame = cnt[f.role]; });
+    // precio de las acciones: mitad producido contra vendido, mitad oferta y demanda de la propia acción
+    F.forEach(f => {
+      const r = rep[f.id], sup = r.made > 0 ? r.made : Object.keys(r.bought).reduce((a, g) => a + (+r.bought[g] || 0), 0);
+      const st = sup > 0 ? Math.min(1.2, r.soldTotal / sup) : (r.soldTotal > 0 ? 0.85 : null);
+      const fund = st == null ? -0.05 : clamp((st - 0.7) * 0.4, -0.12, 0.12);
+      const dem = clamp((flow[f.id] || 0) / (0.15 * Math.max(eq0[f.id], 600)), -1, 1) * 0.12;
+      const chg = 0.5 * fund + 0.5 * dem, prev = f.stock;
+      f.stock = Math.max(20, Math.round(prev * (1 + chg) * 100) / 100);
+      r.stockPrev = prev; r.stockChg = f.stock / prev - 1; r.stockFund = 0.5 * fund; r.stockDem = 0.5 * dem; r.stockSold = r.soldTotal; r.stockSupply = sup; r.stockFlow = flow[f.id] || 0;
+    });
     F.forEach(f => { rep[f.id].shareGain = sharesValue(s, f) - shareVal0[f.id] - rep[f.id].shareNet; });
     F.forEach(f => { delete f.campStock; rep[f.id].equity = equity(s, f); f.hist.push({ round: s.round + 1, equity: rep[f.id].equity, profit: rep[f.id].profit }); f.last = rep[f.id]; });
     s.demand.local *= 1 + GROWTH.local; s.demand.export *= 1 + GROWTH.export;
     s.round += 1; if (s.round >= s.cfg.rounds) s.done = true;
     return { state: s, report: rep, event: ev };
+  }
+
+  // ---------- Informes de mercado (se compran en cada ronda) ----------
+  function expectedDemand(s, f) {
+    const R = ROLES[f.role], same = s.firms.filter(x => x.role === f.role).length, cnt = r => s.firms.filter(x => x.role === r).length;
+    const total = s.demand.local + 0.9 * s.demand.export, nChim = cnt('chimpance');
+    if (R.pool === 'local') return s.demand.local / same;
+    if (R.pool === 'export') return s.demand.export / same;
+    if (f.role === 'loro') return 5 * (cnt('capuchino') + cnt('orangutan')) / same;
+    if (f.role === 'chimpance') return total / same;
+    return Math.min(total, nChim * 40) / same;
+  }
+  function infoData(s, f, type) {
+    const mates = s.firms.filter(x => x.role === f.role);
+    if (type === 'forecast') return { local: s.demand.local, export: s.demand.export, growL: GROWTH.local, growE: GROWTH.export, perFirm: expectedDemand(s, f), nSame: mates.length, unit: f.role === 'loro' ? 'campañas' : 'unidades' };
+    const rows = mates.map(x => x.last ? { id: x.id, label: x.label, me: x.id === f.id, price: x.last.price, sold: x.last.soldTotal, share: x.last.share, techs: Object.keys(x.techs).length } : null).filter(Boolean);
+    return { rows, avg: rows.length ? rows.reduce((a, x) => a + x.price, 0) / rows.length : 0, total: rows.reduce((a, x) => a + x.sold, 0) };
+  }
+  function buyInfo(s, f, type) {
+    const I = INFO[type]; if (!I) return { ok: false, err: 'Informe desconocido' };
+    if (!f.infoLog || f.infoLog.round !== s.round) f.infoLog = { round: s.round, data: {} };
+    if (f.infoLog.data[type]) return { ok: true, already: true };
+    if (type !== 'forecast' && s.round === 0) return { ok: false, err: 'Este informe sirve desde la ronda 2, cuando ya hay resultados de la competencia.' };
+    if (f.cash < I.cost) return { ok: false, err: 'No tienes bananas suficientes en caja.' };
+    f.cash -= I.cost; f.infoSpend = (f.infoSpend || 0) + I.cost; f.infoLog.data[type] = infoData(s, f, type);
+    return { ok: true };
   }
 
   // ---------- Bots ----------
@@ -329,7 +372,7 @@ const ENGINE = (function () {
   }
   function botParams(f) {
     const P = PROFILES[f.profile] || PROFILES.cauto, A = (f.aggr == null ? 50 : f.aggr) / 100;
-    return { pm: clamp(P.pm * (1 - (A - 0.5) * 0.2), 0.6, 1.5), qm: clamp(P.qm * (1 + (A - 0.5) * 0.3), 0.3, 1.8), tp: clamp(P.tp * (0.5 + A), 0, 1), cp: clamp(P.cp * (0.5 + A), 0, 1) };
+    return { pm: clamp(P.pm * (1 - (A - 0.5) * 0.2), 0.6, 1.5), qm: clamp(P.qm * (1 + (A - 0.5) * 0.3), 0.3, 1.8), tp: clamp(P.tp * (0.5 + A), 0, 1), cp: clamp(P.cp * (0.5 + A), 0, 1), ip: clamp((IP[f.profile] == null ? 0.3 : IP[f.profile]) * (0.5 + A), 0, 1) };
   }
   const TECH_PRIO = { ardilla: ['riego', 'auto'], escarabajo: ['riego', 'auto'], pulpo: ['riego', 'auto'], gorila: ['riego', 'auto', 'logistica'], elefante: ['riego', 'auto'], chimpance: ['auto', 'riego', 'logistica'], capuchino: ['marca', 'calidad', 'auto'], orangutan: ['logistica', 'marca', 'calidad'], loro: ['auto', 'riego'] };
   function botPhase1(s, f, r) {
@@ -339,6 +382,16 @@ const ENGINE = (function () {
     if (['semilla', 'fertilizante', 'plastico'].includes(R.makes)) { const need = Math.min(di.total, di.nChim * 40) || 30; d.produce = clamp(Math.round(need / same * B.qm - f.inv[R.makes]), 0, capOf(f, ev)); }
     if (R.makes === 'batido') { const need = di.total / same; d.produce = clamp(Math.round(need * B.qm - f.inv.batido), 0, capOf(f, ev)); }
     if (R.makes === 'campana') d.produce = Math.min(capOf(f, ev), Math.ceil(5 * (di.nLocal + di.nExp) / same));
+    if (B.ip > 0 && f.cash > 600) {
+      const inv = {};
+      s.firms.forEach(x => { const have = f.shares[x.id] || 0; if (x.id !== f.id && have > 0 && x.last && x.last.stockChg < -0.03 && r() < 0.7) inv[x.id] = -(have * x.stock); });
+      if (r() < B.ip) {
+        const cand = s.firms.filter(x => x.id !== f.id && x.last && x.last.stockChg > 0.01 && !(inv[x.id] < 0)).sort((a, b) => (b.last.stockChg + r() * 0.03) - (a.last.stockChg + r() * 0.03))[0];
+        const amt = Math.min(120, Math.round((f.cash - 450) * 0.12 / 10) * 10);
+        if (cand && amt >= 20) inv[cand.id] = amt;
+      }
+      if (Object.keys(inv).length) d.invest = inv;
+    }
     if (f.cash > 450 && r() < B.tp) { const t = (TECH_PRIO[f.role] || []).find(k => !f.techs[k] && f.cash > TECHS[k].cost + 350); if (t) d.tech = t; }
     return d;
   }
@@ -375,7 +428,7 @@ const ENGINE = (function () {
 
   function ranking(s) { return s.firms.map(f => ({ id: f.id, role: f.role, label: f.label, human: f.human, equity: equity(s, f), cash: f.cash })).sort((a, b) => b.equity - a.equity); }
 
-  return { SCENARIOS, PROFILES, PROFILE_ORDER, MIXES, SECTOR_MIN, SECTOR_MAX, breakEven, botParams, BOLSA, eligibleRoles, minTeamsFor, ROLES, ROLE_ORDER, GOODS, TECHS, EVENTS, POOLS, CREDIT, FIXED, INV_VALUE, newGame, resolveRound, offers, botPhase1, botPhase2, ranking, equity, opEq, sharesValue, capOf, unitCost, npcPrice, refPrice, rng, clone, demandInfo };
+  return { INFO, buyInfo, expectedDemand, SCENARIOS, PROFILES, PROFILE_ORDER, MIXES, SECTOR_MIN, SECTOR_MAX, breakEven, botParams, BOLSA, eligibleRoles, minTeamsFor, ROLES, ROLE_ORDER, GOODS, TECHS, EVENTS, POOLS, CREDIT, FIXED, INV_VALUE, newGame, resolveRound, offers, botPhase1, botPhase2, ranking, equity, opEq, sharesValue, capOf, unitCost, npcPrice, refPrice, rng, clone, demandInfo };
 })();
 if (typeof module !== 'undefined') module.exports = ENGINE;
 
@@ -383,7 +436,7 @@ if (typeof module !== 'undefined') module.exports = ENGINE;
 <script>
 const E = ENGINE, R = E.ROLES;
 let G = null, view = 'setup', tab = 'mi', step = 1, D1 = {}, OFF = null, ORD = {}, pend = {}, lastRes = null;
-let draft = { produce: 0, price: 0, tech: null };
+let draft = { produce: 0, price: 0, tech: null }, infoMsg = '';
 const cfg = { teams: 1, rounds: 8, role: 'chimpance', cash: 1000, scenario: 'equilibrado', counts: null, difficulty: 3, aggr: 50, mix: 'equilibrada', botOv: {}, seed: Math.floor(Math.random() * 9000) + 1 };
 const OPEN = new Set(); let allRank = false;
 function tg(k, o) { o ? OPEN.add(k) : OPEN.delete(k); }
@@ -438,7 +491,7 @@ function setupView() {
   const elig = E.eligibleRoles(cfg.teams), pv = E.newGame(gameCfg()), SC = E.SCENARIOS;
   const nOf = r => pv.firms.filter(f => f.role === r).length;
   const dlab = ['', 'Muy fácil', 'Fácil', 'Normal', 'Difícil', 'Experto'];
-  return `<div class="wrap"><div class="card pop" style="text-align:center"><div style="font-size:64px">🦍🐘🐒🐵🦧🦜</div><h1 style="font-size:40px">Selva Inc.</h1>
+  return `<div class="wrap"><div class="card pop" style="text-align:center"><div style="font-size:64px">🦍🐘🐒🐵🦧🦜</div><h1 style="font-size:40px">Selva Inc. <span class="mut" style="font-size:14px">v0.5</span></h1>
   <p class="mut">Cada animal dirige una empresa. Compren, vendan, inviertan y paguen impuestos usando bananas 🍌. Gana la empresa con más patrimonio al final.</p></div>
   <div class="card"><h3>Panel de la sala</h3><p class="mut">Estas opciones las definiría el docente o el administrador.</p>
   <b>Equipos en la sala</b>${o('teams', [1, 4, 8, 10, 12], v => v === 1 ? 'Solo contra bots' : v + ' equipos')}
@@ -484,6 +537,7 @@ function miView() {
   h += `<div class="card"><div class="row sp"><b>${Rm.emoji} ${Rm.name} · ${Rm.sector}</b><span class="mut">Cuentas por cobrar 🍌 ${f0(m.recv)} · por pagar 🍌 ${f0(m.pay)}</span></div>
   <div class="row" style="margin-top:8px">${['semilla', 'fertilizante', 'plastico', 'racimo', 'envase', 'batido'].filter(g => m.inv[g] > 0).map(g => `<span class="chip">${E.GOODS[g].emoji} ${f0(m.inv[g])} ${E.GOODS[g].name}</span>`).join('') || '<span class="mut">Sin inventario por ahora</span>'}${Object.keys(m.techs).map(k => `<span class="chip">${E.TECHS[k].emoji} ${E.TECHS[k].name}</span>`).join('')}</div></div>`;
   if (step === 1) {
+    h += infoCard(m);
     h += `<div class="card"><span class="step">Paso 1</span> <b>Publica tu oferta</b><p class="mut">Tus clientes verán tu precio antes de hacer pedidos.</p>`;
     if (Rm.makes) {
       const cap = E.capOf(m, ev), uc = E.unitCost(m);
@@ -500,6 +554,18 @@ function miView() {
     h += `</div><div class="row" style="justify-content:flex-end"><button class="btn ban" onclick="closeRound()">Cerrar ronda ✔</button></div>`;
   }
   return h;
+}
+function buyInfoUI(k) { const r = E.buyInfo(G, me(), k); infoMsg = r.ok ? '' : r.err; render(); }
+function infoCard(m) {
+  const got = (m.infoLog && m.infoLog.round === G.round) ? m.infoLog.data : {}, tn = (x, w) => `<td class="n">${x}</td>`;
+  const cards = Object.keys(E.INFO).map(k => { const I = E.INFO[k], has = got[k], early = k !== 'forecast' && G.round === 0;
+    return `<div class="tech ${has ? 'own' : ''}"><b>${I.emoji} ${I.name}</b><div class="mut" style="margin:4px 0 8px">${I.text}</div>${has ? '<span class="chip">Comprado ✔</span>' : `<button class="btn sm" ${early ? 'disabled' : ''} onclick="buyInfoUI('${k}')">${early ? 'Desde la ronda 2' : 'Comprar 🍌 ' + I.cost}</button>`}</div>`; }).join('');
+  let res = '';
+  const rows = d => d.rows.slice().sort((a, b) => b.share - a.share);
+  if (got.share) res += `<div style="margin-top:10px"><b>📊 Participación en tu sector (ronda anterior)</b><table><tr><th>Empresa</th><th class="n">Participación</th><th class="n">Vendió</th></tr>${rows(got.share).map(x => `<tr><td>${x.me ? '👉 ' : ''}${x.label}</td>${tn(Math.round(x.share * 100) + '%')}${tn(f0(x.sold))}</tr>`).join('')}</table></div>`;
+  if (got.prices) res += `<div style="margin-top:10px"><b>🏷️ Precios de la competencia (ronda anterior)</b><table><tr><th>Empresa</th><th class="n">Precio</th><th class="n">Vendió</th><th class="n">Mejoras</th></tr>${rows(got.prices).map(x => `<tr><td>${x.me ? '👉 ' : ''}${x.label}</td>${tn('🍌 ' + x.price)}${tn(f0(x.sold))}${tn(x.techs)}</tr>`).join('')}</table><div class="mut">Precio promedio del sector 🍌 ${got.prices.avg.toFixed(1)}.</div></div>`;
+  if (got.forecast) { const d = got.forecast; res += `<div style="margin-top:10px"><b>🔮 Pronóstico de demanda de esta ronda</b><p style="margin:4px 0">Los consumidores locales piden unos <b>${f0(d.local)}</b> batidos y la exportación unos <b>${f0(d.export)}</b> (crecen ${Math.round(d.growL * 100)}% y ${Math.round(d.growE * 100)}% por ronda). Si el reparto fuera parejo entre las ${d.nSame} empresas de tu sector, a cada una le tocarían unas <b>${f0(d.perFirm)}</b> ${d.unit}. No cuenta las eventualidades sorpresa.</p></div>`; }
+  return `<div class="card"><b>🧠 Información de mercado (opcional)</b><div class="mut">Se compra cada ronda con tus bananas y cuenta como gasto. Compra solo lo que te ayude a decidir mejor.</div>${infoMsg ? `<p class="neg">${infoMsg}</p>` : ''}<div class="row" style="margin-top:8px;align-items:stretch">${cards}</div>${res}</div>`;
 }
 function setPrice(v, el) {
   if (draft.price == null) { if (el) el.classList.remove('unset'); const bt = document.getElementById('pubbtn'); if (bt) bt.disabled = false; }
@@ -569,10 +635,10 @@ function bolsaView() {
   const m = me(), eq = E.equity(G, m), B = E.BOLSA, maxT = B.total * eq, maxE = B.each * eq;
   const val = E.sharesValue(G, m), cost = Object.keys(m.cost).reduce((x, k) => x + (m.shares[k] > 0.0001 ? m.cost[k] : 0), 0), gain = val - cost;
   const pBuy = Object.keys(pend).reduce((x, k) => x + Math.max(0, pend[k]), 0);
-  const rowOf = f => { const u = m.shares[f.id] || 0, v = u * f.stock, c = u > 0.0001 ? (m.cost[f.id] || 0) : 0, p = pend[f.id] || 0, prev = f.hist.length > 1 ? f.hist[f.hist.length - 1].profit : 0;
-    return `<tr><td>${nm(f)}</td><td class="n">${f.stock.toFixed(1)}</td><td class="n ${cls(prev)}">${sg(prev)}</td><td class="n">${v > 0.5 ? f0(v) : '-'}${p ? `<div class="mut">${sg(p)} pendiente</div>` : ''}</td><td class="n ${cls(v - c)}">${v > 0.5 ? sg(v - c) : '-'}</td><td class="n"><button class="btn sm ghost" onclick="trade('${f.id}',-50)">-50</button> <button class="btn sm" onclick="trade('${f.id}',50)">+50</button></td></tr>`; };
-  const bySector = E.ROLE_ORDER.map(r => { const l = G.firms.filter(f => !f.human && f.role === r); if (!l.length) return ''; const mine = l.reduce((a, f) => a + (m.shares[f.id] || 0) * f.stock, 0); return `<details class="sec" ${secOpen('bo' + r)} ontoggle="tg('bo${r}',this.open)"><summary>${R[r].emoji} ${R[r].name} <span class="mut">×${l.length}${mine > 0.5 ? ' · tienes 🍌 ' + f0(mine) : ''}</span></summary><table><tr><th>Empresa</th><th class="n">Precio</th><th class="n">Última utilidad</th><th class="n">Tus acciones</th><th class="n">Ganancia</th><th class="n">Operar</th></tr>${l.map(rowOf).join('')}</table></details>`; }).join('');
-  return `<div class="card"><h3>Bolsa de la selva</h3><p class="mut">Compras acciones de otras empresas con bananas. Su precio sube si ganan bien y baja si pierden, y en la casilla de dividendos pagan 5% de su valor. Las operaciones se ejecutan al cerrar la ronda.</p>
+  const rowOf = f => { const u = m.shares[f.id] || 0, v = u * f.stock, c = u > 0.0001 ? (m.cost[f.id] || 0) : 0, p = pend[f.id] || 0, chg = f.last && f.last.stockChg != null ? f.last.stockChg * 100 : null;
+    return `<tr><td>${nm(f)}</td><td class="n">${f.stock.toFixed(1)}</td><td class="n ${cls(chg || 0)}">${chg == null ? '-' : (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%'}</td><td class="n">${v > 0.5 ? f0(v) : '-'}${p ? `<div class="mut">${sg(p)} pendiente</div>` : ''}</td><td class="n ${cls(v - c)}">${v > 0.5 ? sg(v - c) : '-'}</td><td class="n"><button class="btn sm ghost" onclick="trade('${f.id}',-50)">-50</button> <button class="btn sm" onclick="trade('${f.id}',50)">+50</button></td></tr>`; };
+  const bySector = E.ROLE_ORDER.map(r => { const l = G.firms.filter(f => !f.human && f.role === r); if (!l.length) return ''; const mine = l.reduce((a, f) => a + (m.shares[f.id] || 0) * f.stock, 0); return `<details class="sec" ${secOpen('bo' + r)} ontoggle="tg('bo${r}',this.open)"><summary>${R[r].emoji} ${R[r].name} <span class="mut">×${l.length}${mine > 0.5 ? ' · tienes 🍌 ' + f0(mine) : ''}</span></summary><table><tr><th>Empresa</th><th class="n">Precio</th><th class="n">Variación última ronda</th><th class="n">Tus acciones</th><th class="n">Ganancia</th><th class="n">Operar</th></tr>${l.map(rowOf).join('')}</table></details>`; }).join('');
+  return `<div class="card"><h3>Bolsa de la selva</h3><p class="mut">Compras acciones de otras empresas con bananas. Su precio se mueve por dos razones a partes iguales, cuánto venden de lo que producen y cuántas empresas compran o venden sus acciones (tú y los bots). En la casilla de dividendos pagan 5% de su valor. Las operaciones se ejecutan al cerrar la ronda.</p>
   <div class="row" style="gap:10px"><span class="chip">Invertido 🍌 ${f0(cost)}</span><span class="chip">Valor hoy 🍌 ${f0(val)}</span><span class="chip ${cls(gain)}">Ganancia ${sg(gain)}</span><span class="chip">Dividendos cobrados 🍌 ${f0(m.divs)}</span></div>
   <p class="mut" style="margin-top:8px">Límites 🛡️ máximo 25% de tu patrimonio en acciones (hoy 🍌 ${f0(maxT)}, te quedan ${f0(Math.max(0, maxT - val - pBuy))}) y máximo 10% por empresa (🍌 ${f0(maxE)}).</p>
   ${bySector}</div>`;
@@ -593,8 +659,8 @@ function rankView() {
 }
 function reportView() {
   const m = me(), r = lastRes.report[m.id], ev = E.EVENTS[lastRes.event];
-  const shown = r.rev + r.b2bSales - r.b2bBuys - r.prodCost - r.handling - r.fixed - r.interest - r.fine - r.tax;
-  const lines = [['Ventas a consumidores', r.rev], ['Ventas a otras empresas (por cobrar)', r.b2bSales], ['Compras a otras empresas (por pagar)', -r.b2bBuys], ['Producción', -r.prodCost], ['Manejo de ventas', -r.handling], ['Costos fijos', -r.fixed], ['Intereses por caja negativa', -r.interest], ['Multa de auditoría', -r.fine], ['Impuestos', -r.tax], ['Cambio en inventario', r.profit - shown]].filter(l => Math.abs(l[1]) > 0.5);
+  const shown = r.rev + r.b2bSales - r.b2bBuys - r.prodCost - r.handling - r.fixed - r.interest - r.fine - r.tax - r.infoSpend;
+  const lines = [['Ventas a consumidores', r.rev], ['Ventas a otras empresas (por cobrar)', r.b2bSales], ['Compras a otras empresas (por pagar)', -r.b2bBuys], ['Producción', -r.prodCost], ['Manejo de ventas', -r.handling], ['Costos fijos', -r.fixed], ['Informes de mercado', -r.infoSpend], ['Intereses por caja negativa', -r.interest], ['Multa de auditoría', -r.fine], ['Impuestos', -r.tax], ['Cambio en inventario', r.profit - shown]].filter(l => Math.abs(l[1]) > 0.5);
   const tips = [];
   if (m.inv.batido > 8) tips.push('Te quedaron batidos sin vender y se echan a perder cada ronda. Ajusta lo que preparas o baja el precio.');
   if (r.fine) tips.push('La auditoría te multó. La certificación de calidad evita esa multa.');
@@ -603,10 +669,12 @@ function reportView() {
   const last = G.done, rk = E.ranking(G), pos = rk.findIndex(x => x.human) + 1;
   const fair = r.nSame > 0 ? 1 / r.nSame : 0, dp = r.avgPrice > 0 ? (r.price / r.avgPrice - 1) * 100 : 0;
   if (r.nSame > 1 && r.sectorSold > 0) { if (dp > 8 && r.share < fair * 0.8) tips.push('Cobraste ' + Math.round(dp) + '% más que el promedio de tu sector y por eso tus clientes eligieron a otros. Tu parte fue ' + Math.round(r.share * 100) + '% cuando un reparto parejo sería ' + Math.round(fair * 100) + '%.'); else if (dp < -8 && r.share > fair * 1.2) tips.push('Cobraste ' + Math.round(-dp) + '% menos que el promedio y te llevaste una parte grande del sector. Revisa si el margen te alcanzó.'); }
+  const pct = x => (x >= 0 ? '+' : '') + (x * 100).toFixed(1) + '%', sc = r.stockChg * 100;
+  const stockHtml = `<p>📈 <b>Tu acción</b> pasó de 🍌 ${r.stockPrev.toFixed(1)} a 🍌 ${m.stock.toFixed(1)} (<span class="${cls(sc)}">${sc >= 0 ? '+' : ''}${sc.toFixed(1)}%</span>). Lo que vendiste frente a lo que tenías para vender (${f0(r.stockSold)} de ${f0(r.stockSupply)}) aportó <b>${pct(r.stockFund)}</b>, y las compras y ventas de tus acciones aportaron <b>${pct(r.stockDem)}</b>.</p>`;
   const secHtml = r.nSame > 1 ? `<p>En tu sector (${r.nSame} empresas) se vendieron <b>${f0(r.sectorSold)}</b> unidades y tú vendiste <b>${f0(r.soldTotal)}</b> (<b>${Math.round(r.share * 100)}%</b>). Tu precio fue 🍌 ${r.price} y el promedio 🍌 ${r.avgPrice.toFixed(1)}.</p>` : '';
   return `<div class="modal"><div class="card pop"><div class="row"><span style="font-size:44px">${ev.emoji}</span><div><h3>Resultado de la ronda ${G.round}</h3><div class="mut">${ev.name}</div></div></div>
   <table style="margin-top:8px">${lines.map(l => `<tr><td>${l[0]}</td><td class="n ${cls(l[1])}">${sg(l[1])}</td></tr>`).join('')}<tr><td><b>Utilidad de la ronda</b></td><td class="n ${cls(r.profit)}"><b>${sg(r.profit)}</b></td></tr></table>
-  ${secHtml}${(r.dividends || Math.abs(r.shareGain) > 0.5) ? `<p>📈 <b>Bolsa esta ronda</b>, dividendos 🍌 ${f0(r.dividends)} y variación del precio de tus acciones <span class="${cls(r.shareGain)}">${sg(r.shareGain)}</span>. Ambos suman a tu patrimonio, pero no entran en la utilidad de la ronda.</p>` : ''}${r.techBought ? `<p>Instalaste ${E.TECHS[r.techBought].emoji} ${E.TECHS[r.techBought].name}.</p>` : ''}
+  ${secHtml}${stockHtml}${(r.dividends || Math.abs(r.shareGain) > 0.5) ? `<p>📈 <b>Bolsa esta ronda</b>, dividendos 🍌 ${f0(r.dividends)} y variación del precio de tus acciones <span class="${cls(r.shareGain)}">${sg(r.shareGain)}</span>. Ambos suman a tu patrimonio, pero no entran en la utilidad de la ronda.</p>` : ''}${r.techBought ? `<p>Instalaste ${E.TECHS[r.techBought].emoji} ${E.TECHS[r.techBought].name}.</p>` : ''}
   <p>Vendiste o produjiste <b>${f0(r.units)}</b> unidades. Patrimonio 🍌 <b>${f0(r.equity)}</b>, vas en el puesto <b>${pos}</b> de ${rk.length}.</p>${tips.map(t => `<p class="mut">💡 ${t}</p>`).join('')}
   <div class="row" style="justify-content:flex-end"><button class="btn ban" onclick="${last ? "view='end';render()" : 'next()'}">${last ? 'Ver resultado final 🏁' : 'Siguiente ronda'}</button></div></div></div>`;
 }
